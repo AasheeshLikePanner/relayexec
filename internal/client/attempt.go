@@ -655,7 +655,12 @@ func (a *attempt) handleFinAck(fa *wire.FinAck) error {
 		if fa.Length != st.inProduced {
 			return wire.ProtoErr(wire.CodeFinConflict, "FIN_ACK length differs from produced input", false)
 		}
-		st.finRecorded = true
+		// The broker closed the child's stdin pipe. That is not a recorded FIN:
+		// a child that closed stdin and exited reports pipe_closed with
+		// FinRecorded still false. Inferring finRecorded here made the next
+		// attach compare an optimistic local true against the broker's honest
+		// false and fail with fin_conflict. finRecorded is only set when the
+		// broker says "recorded", or re-derived from READY.
 		st.finLength = fa.Length
 		st.stdinClosed = true
 		st.stopInput = true
@@ -664,7 +669,6 @@ func (a *attempt) handleFinAck(fa *wire.FinAck) error {
 			return wire.ProtoErr(wire.CodeFinConflict, "failed FIN_ACK length is inconsistent", false)
 		}
 		if fa.Length == st.inProduced {
-			st.finRecorded = true
 			st.finLength = fa.Length
 		}
 		st.stdinClosed = true

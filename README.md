@@ -102,11 +102,11 @@ noted. These are observations on one machine, not a comparison to any other tool
 | | |
 |---|---|
 | stdin produced / accepted / written | 10737418240 / 10737418240 / 10737418240 |
-| throughput | 480.42 MiB/s (21.315 s) |
+| throughput | 823.35 MiB/s (12.437 s) |
 | child launches | 1 |
 | connections / attachments / reconnects | 3 / 3 / 2 |
-| reconnect dial latency after cut | 5.02 ms |
-| recovery to first new output byte | 5.38 ms |
+| reconnect dial latency after cut | 7.88 ms |
+| recovery to first new output byte | 8.28 ms |
 | stdin/stdout/stderr SHA-256 and lengths | all match on both sides |
 
 **Real subprocesses**, 512 KiB stdin each, admission capped at 64 concurrent:

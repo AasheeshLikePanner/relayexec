@@ -3,9 +3,12 @@ package client_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -142,23 +145,35 @@ func TestEarlyExitDoesNotHang(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// Deterministic ordering instead of a scheduling race. The child first closes
-	// its own stdin read end (`exec 0<&-`) and only then prints the marker. So the
-	// instant the marker is observed, the pipe has no reader and any later write
-	// must fail with EPIPE. Signalling before the close left the same race window
-	// the test originally had, which is why the marker alone was not enough.
-	ready := make(chan struct{})
-	out := &markerWriter{marker: []byte("ready"), ready: ready}
+	// The child signals readiness through a file rather than stdout, because a
+	// fast-exiting child can lose its stdout to the broker's exit-time drain. It
+	// keeps its stdin read end open until the producer has handed over its first
+	// chunk, then exits.
+	//
+	// That ordering is what makes the failure deterministic. The producer offers
+	// far more than one pipe capacity, so the broker accepts a first chunk (the
+	// child is still alive and readable) and then blocks once the pipe fills,
+	// because this child never reads. When the child exits, the blocked write
+	// fails with EPIPE and the broker records an explicit input failure. Gating
+	// the child on "producer finished" instead deadlocked: the client stops
+	// pulling from the producer as soon as the pipe fails, so EOF never arrived
+	// and the child waited forever.
+	dir := t.TempDir()
+	readyPath := filepath.Join(dir, "ready")
+	goPath := filepath.Join(dir, "go")
+	script := fmt.Sprintf(": > %q; while [ ! -e %q ]; do sleep 0.01; done; exit 0", readyPath, goPath)
+
 	producer := &gatedReader{
-		gate:      ready,
-		remaining: 1 << 20,
+		readyPath: readyPath,
+		goPath:    goPath,
+		remaining: 8 << 20,
 		chunk:     bytes.Repeat([]byte("x"), 4096),
 	}
-	var errb bytes.Buffer
+	var out, errb bytes.Buffer
 	res, err := c.Run(ctx, wire.Spec{
-		Argv: []string{prog(t, "sh"), "-c", "exec 0<&-; printf ready; exit 0"},
+		Argv: []string{prog(t, "sh"), "-c", script},
 		Cwd:  t.TempDir(),
-	}, producer, out, &errb)
+	}, producer, &out, &errb)
 	if err != nil {
 		t.Fatalf("Run: %v (%+v)", err, res)
 	}
@@ -167,6 +182,9 @@ func TestEarlyExitDoesNotHang(t *testing.T) {
 	}
 	if res.Stdin.Failure == "" {
 		t.Fatalf("expected an explicit input failure, got %+v", res.Stdin)
+	}
+	if res.Stdin.FinRecorded {
+		t.Fatalf("a child that closed stdin must not be reported as having recorded a FIN: %+v", res.Stdin)
 	}
 	// Bytes accepted into the broker are never reported as written once the pipe
 	// is gone, and the child consumed nothing.
@@ -178,33 +196,25 @@ func TestEarlyExitDoesNotHang(t *testing.T) {
 	}
 }
 
-// markerWriter records stdout and closes ready the first time marker is seen.
-type markerWriter struct {
-	marker []byte
-	ready  chan struct{}
-	seen   bool
-	buf    bytes.Buffer
-}
-
-func (w *markerWriter) Write(p []byte) (int, error) {
-	w.buf.Write(p)
-	if !w.seen && bytes.Contains(p, w.marker) {
-		w.seen = true
-		close(w.ready)
-	}
-	return len(p), nil
-}
-
-// gatedReader produces its payload only after gate is closed.
+// gatedReader produces its payload only once the child has announced readiness,
+// and creates the go file as soon as its first chunk has been handed over.
 type gatedReader struct {
-	gate      <-chan struct{}
+	readyPath string
+	goPath    string
 	remaining int
 	chunk     []byte
 	off       int
+	opened    bool
+	released  bool
 }
 
 func (r *gatedReader) Read(p []byte) (int, error) {
-	<-r.gate
+	if !r.opened {
+		if err := waitForFile(r.readyPath, 5*time.Second); err != nil {
+			return 0, err
+		}
+		r.opened = true
+	}
 	if r.remaining <= 0 {
 		return 0, io.EOF
 	}
@@ -217,7 +227,27 @@ func (r *gatedReader) Read(p []byte) (int, error) {
 	n := copy(p, r.chunk[r.off:])
 	r.off += n
 	r.remaining -= n
+	if !r.released {
+		// The first chunk is now the client's. Let the child exit so its stdin
+		// read end closes and the broker's pipe write fails with EPIPE.
+		r.released = true
+		_ = os.WriteFile(r.goPath, nil, 0o600)
+	}
 	return n, nil
+}
+
+// waitForFile blocks until path exists or the deadline passes.
+func waitForFile(path string, limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for child marker %s", path)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 type countingReader struct {
