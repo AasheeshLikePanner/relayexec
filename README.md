@@ -113,11 +113,12 @@ noted. These are observations on one machine, not a comparison to any other tool
 
 | Executions | Native pipes | RelayExec | Ratio |
 |---|---|---|---|
-| 500 | 660 ms | 3.147 s | 4.8× |
-| 1,000 | 1.223 s | 9.307 s | 7.6× |
+| 500 | 522 ms | 3.191 s | 6.1× |
+| 1,000 | 1.227 s | 8.803 s | 7.2× |
 
-500-execution per-session latency: p50 314 ms, p95 831 ms, p99 937 ms. Peak
-broker RSS 250 MiB, 1,007 file descriptors.
+Per-session latency: 500 executions p50 310 ms, p95 815 ms, p99 917 ms;
+1,000 executions p50 630 ms, p95 878 ms, p99 1.027 s. Broker RSS 345.6 MiB and
+2,007 file descriptors at 1,000 executions.
 
 **Reconnection storm** (`bench -mode storm -n 200 -bytes 262144`), each session
 cut once mid-transfer:
@@ -193,6 +194,7 @@ the marginal rate differs from wall-clock payload rate.
 | `TestStaleAttachmentIsFenced` | a replaced connection cannot affect the current generation |
 | `TestWindowGrantsClampButRejectImpossibleOffsets` | credit bounds and impossible offsets |
 | `TestGraceExpiryAndRetention` | detached session killed after grace, then expires to a tombstone |
+| `TestEarlyExitDoesNotHang` | a child that closes stdin without a recorded FIN yields an explicit input failure, not a reconnect loop |
 | `TestOutputCursorGapRejected` | resume cursor outside retained output rejected with `retention_gap` |
 | `TestReferenceModelUnderDeterministicCuts` | model-based reference state machine under injected cuts |
 | `internal/wire`, `internal/replay` fuzz targets | header validation before payload allocation, offset arithmetic, no eviction of unacknowledged bytes |
@@ -238,7 +240,7 @@ be added behind the same `net.Conn` seam.
 - **No PTY**, no terminal resize, no multi-client attach, no durable restart across
   broker restart. Broker or client crash ends transparent recovery and the outcome
   is reported as unknown.
-- **Real-subprocess scalability is 4.8–7.6× native** at 500–1,000 executions. The
+- **Real-subprocess scalability is 6.1–7.2× native** at 500–1,000 executions. The
   remaining cost is per-byte pipeline work. This is unexplained overhead, not a
   hardware or OS limit claim.
 - **Memory per concurrent session is high**: 10,000 synthetic endpoints at 4 KiB
