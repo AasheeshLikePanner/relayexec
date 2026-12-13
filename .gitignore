@@ -1,0 +1,12 @@
+# Build output
+/relayexec
+*.test
+*.exe
+
+# Profiling and trace artifacts
+*.pprof
+*.out
+trace.out
+
+# macOS
+.DS_Store

@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Formatting
+        run: test -z "$(gofmt -l cmd internal)"
+
+      - name: Vet
+        run: go vet ./cmd/... ./internal/...
+
+      - name: Build
+        run: go build ./cmd/... ./internal/...
+
+      - name: Tests
+        run: go test -count=1 -timeout 300s ./cmd/... ./internal/...
+
+      - name: Race detector
+        run: go test -race -count=1 -timeout 600s ./cmd/... ./internal/...
+
+      - name: Shuffled tests
+        run: go test -shuffle=on -count=2 -timeout 400s ./cmd/... ./internal/...
