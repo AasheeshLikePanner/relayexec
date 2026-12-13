@@ -145,23 +145,24 @@ func TestEarlyExitDoesNotHang(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// The child signals readiness through a file rather than stdout, because a
-	// fast-exiting child can lose its stdout to the broker's exit-time drain. It
-	// keeps its stdin read end open until the producer has handed over its first
-	// chunk, then exits.
+	// The child closes its own stdin read end *before* announcing readiness, so
+	// the write end has no reader by the time any byte is sent. That is what
+	// makes the failure deterministic: the very first pipe write fails with
+	// EPIPE no matter how long the child lives afterwards.
 	//
-	// That ordering is what makes the failure deterministic. The producer offers
-	// far more than one pipe capacity, so the broker accepts a first chunk (the
-	// child is still alive and readable) and then blocks once the pipe fills,
-	// because this child never reads. When the child exits, the blocked write
-	// fails with EPIPE and the broker records an explicit input failure. Gating
-	// the child on "producer finished" instead deadlocked: the client stops
-	// pulling from the producer as soon as the pipe fails, so EOF never arrived
-	// and the child waited forever.
+	// Readiness is signalled through a file rather than stdout, because a
+	// fast-exiting child can lose its stdout to the broker's exit-time drain.
+	// The child then waits for the go file, which the producer creates once its
+	// first chunk has been handed over.
+	//
+	// Leaving the read end open until the child exits is not deterministic: the
+	// broker then fills the pipe (exactly one buffer), the child exits while the
+	// pipe is full, and teardown closes stdin before any write observes EPIPE.
+	// That produced Written:65536 with no failure at all.
 	dir := t.TempDir()
 	readyPath := filepath.Join(dir, "ready")
 	goPath := filepath.Join(dir, "go")
-	script := fmt.Sprintf(": > %q; while [ ! -e %q ]; do sleep 0.01; done; exit 0", readyPath, goPath)
+	script := fmt.Sprintf("exec 0<&-; : > %q; while [ ! -e %q ]; do sleep 0.01; done; exit 0", readyPath, goPath)
 
 	producer := &gatedReader{
 		readyPath: readyPath,
